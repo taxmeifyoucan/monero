@@ -32,6 +32,7 @@
 #include "messages/messages-common.pb.h"
 #include "messages/messages-management.pb.h"
 #include "messages/messages-monero.pb.h"
+#include "messages/messages-thp.pb.h"
 
 #ifdef WITH_TREZOR_DEBUGGING
 #include "messages/messages-debug.pb.h"
@@ -52,7 +53,8 @@ namespace trezor
 #ifdef WITH_TREZOR_DEBUGGING
       "hw.trezor.messages.debug.",
 #endif
-      "hw.trezor.messages.monero."
+      "hw.trezor.messages.monero.",
+      "hw.trezor.messages.thp."
   };
 
   google::protobuf::Message * MessageMapper::get_message(int wire_number) {
@@ -60,12 +62,18 @@ namespace trezor
   }
 
   google::protobuf::Message * MessageMapper::get_message(messages::MessageType wire_number) {
-    const string &messageTypeName = hw::trezor::messages::MessageType_Name(wire_number);
-    if (messageTypeName.empty()) {
-      throw exc::EncodingException(std::string("Message descriptor not found: ") + std::to_string(wire_number));
+    string messageTypeName = hw::trezor::messages::MessageType_Name(wire_number);
+    string messageName;
+    if (!messageTypeName.empty()) {
+      messageName = messageTypeName.substr(strlen(TYPE_PREFIX));
+    } else {
+      const string &thpName = hw::trezor::messages::thp::ThpMessageType_Name(
+          static_cast<hw::trezor::messages::thp::ThpMessageType>(wire_number));
+      if (thpName.empty()) {
+        throw exc::EncodingException(std::string("Message descriptor not found: ") + std::to_string(wire_number));
+      }
+      messageName = thpName.substr(strlen("ThpMessageType_"));
     }
-
-    string messageName = messageTypeName.substr(strlen(TYPE_PREFIX));
     return MessageMapper::get_message(messageName);
   }
 
@@ -74,6 +82,7 @@ namespace trezor
     (void)hw::trezor::messages::common::Success::default_instance();
     (void)hw::trezor::messages::management::Cancel::default_instance();
     (void)hw::trezor::messages::monero::MoneroGetAddress::default_instance();
+    (void)hw::trezor::messages::thp::ThpPairingRequest::default_instance();
 
 #ifdef WITH_TREZOR_DEBUGGING
     hw::trezor::messages::debug::DebugLinkDecision::default_instance();
@@ -125,11 +134,16 @@ namespace trezor
 
     messages::MessageType res;
     bool r = hw::trezor::messages::MessageType_Parse(enumMessageName, &res);
-    if (!r){
-      throw exc::EncodingException(std::string("Message ") + msg_name + " not found");
+    if (r){
+      return res;
     }
 
-    return res;
+    hw::trezor::messages::thp::ThpMessageType thp_res;
+    if (hw::trezor::messages::thp::ThpMessageType_Parse(
+        std::string("ThpMessageType_") + msg_name, &thp_res)) {
+      return static_cast<messages::MessageType>(thp_res);
+    }
+    throw exc::EncodingException(std::string("Message ") + msg_name + " not found");
   }
 
 #ifdef PROTOBUF_HAS_ABSEIL

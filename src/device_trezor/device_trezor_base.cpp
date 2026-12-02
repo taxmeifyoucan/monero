@@ -29,6 +29,8 @@
 
 #include "device_trezor_base.hpp"
 #include "memwipe.h"
+#include "common/util.h"
+#include "trezor/thp/protocol.hpp"
 #include <algorithm>
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/split.hpp>
@@ -142,6 +144,18 @@ namespace trezor {
           return false;
         }
 
+        thp::ProtocolConfig thp_config;
+        thp_config.credential_store_path = tools::get_default_data_dir() + "/trezor_thp_credentials";
+        thp_config.pairing_prompt = [this]() -> boost::optional<epee::wipeable_string> {
+          if (m_callback)
+            return m_callback->on_pairing_request();
+          return boost::none;
+        };
+        if (auto protocol = std::dynamic_pointer_cast<thp::ProtocolAutoDetect>(m_transport->protocol()))
+          protocol->configure(thp_config);
+        else if (auto protocol = std::dynamic_pointer_cast<thp::ProtocolV2>(m_transport->protocol()))
+          protocol->configure(thp_config);
+
         m_transport->open();
 
 #ifdef WITH_TREZOR_DEBUGGING
@@ -151,6 +165,14 @@ namespace trezor {
 
       } catch(std::exception const& e){
         MERROR("Open exception: " << e.what());
+        if (m_transport) {
+          try {
+            m_transport->close();
+          } catch(std::exception const& close_error) {
+            MWARNING("Could not close Trezor after failed connect: " << close_error.what());
+          }
+          m_transport = nullptr;
+        }
         return false;
       }
     }
@@ -376,6 +398,15 @@ namespace trezor {
     void device_trezor_base::device_state_initialize_unsafe()
     {
       require_connected();
+      if (initialize_thp_session())
+      {
+        // THP has no legacy Initialize/session_id workflow. Features are
+        // retrieved within the current THP session instead.
+        auto features_request = std::make_shared<messages::management::GetFeatures>();
+        m_features = client_exchange<messages::management::Features>(features_request);
+        m_device_session_id.clear();
+        return;
+      }
       auto initMsg = std::make_shared<messages::management::Initialize>();
       const epee::scope_guard data_cleaner([&]() {
         if (initMsg->has_session_id())
@@ -430,6 +461,85 @@ namespace trezor {
 #define TREZOR_CALLBACK(method, ...) do { if (m_callback) m_callback->method(__VA_ARGS__); } while(0)
 #define TREZOR_CALLBACK_GET(VAR, method, ...) VAR = (m_callback ? m_callback->method(__VA_ARGS__) : boost::none)
 #endif
+
+    bool device_trezor_base::initialize_thp_session()
+    {
+      auto session = std::dynamic_pointer_cast<thp::SessionControl>(m_transport->protocol());
+      if (!session || !session->is_thp())
+        return false;
+      session->ensure_channel();
+      if (!session->needs_new_session())
+        return true;
+
+      // THP management/GetFeatures traffic uses seedless session 0. Query it
+      // first so passphrase entry follows the same device-capability rules as
+      // the legacy protocol, then create a derived wallet session.
+      if (!m_features)
+      {
+        auto features_request = std::make_shared<messages::management::GetFeatures>();
+        m_features = client_exchange<messages::management::Features>(features_request);
+      }
+
+      bool on_device = false;
+      bool always_on_device = false;
+      if (m_features)
+      {
+        const auto &capabilities = m_features->capabilities();
+        on_device = std::find(capabilities.begin(), capabilities.end(),
+          messages::management::Features::Capability_PassphraseEntry) != capabilities.end();
+        always_on_device = m_features->has_passphrase_always_on_device() &&
+                           m_features->passphrase_always_on_device();
+      }
+
+      boost::optional<epee::wipeable_string> passphrase;
+      if (always_on_device)
+      {
+        // Firmware rejects every host-supplied passphrase field in this mode,
+        // including the empty passphrase used by the wallet-opening probe.
+        on_device = true;
+      }
+      else if (m_reply_with_empty_passphrase || m_always_use_empty_passphrase)
+      {
+        on_device = false;
+        passphrase = epee::wipeable_string("");
+      }
+      else if (m_passphrase)
+      {
+        MWARNING("Using a stored passphrase for the THP session (do not use; passphrase can be seen by potential malware)");
+        on_device = false;
+        passphrase = epee::wipeable_string(m_passphrase.get());
+      }
+      else
+      {
+        m_seen_passphrase_entry_message = true;
+        TREZOR_CALLBACK_GET(passphrase, on_passphrase_request, on_device);
+      }
+
+      auto request = std::make_shared<messages::thp::ThpCreateNewSession>();
+      request->set_on_device(on_device);
+      if (!on_device && passphrase)
+        request->set_passphrase(passphrase->data(), passphrase->size());
+      const epee::scope_guard passphrase_cleaner([&]() {
+        if (request->has_passphrase() && !request->passphrase().empty())
+          memwipe(&(*request->mutable_passphrase())[0], request->mutable_passphrase()->size());
+      });
+
+      session->start_new_session();
+      auto success = client_exchange<messages::common::Success>(request);
+      (void)success;
+      session->finish_new_session();
+      m_device_session_id.clear();
+      return true;
+    }
+
+    void device_trezor_base::reset_thp_session()
+    {
+      if (!m_transport)
+        return;
+      auto session = std::dynamic_pointer_cast<thp::SessionControl>(m_transport->protocol());
+      if (session && session->is_thp())
+        session->reset_new_session();
+    }
 
     void device_trezor_base::on_button_request(GenericMessage & resp, const messages::common::ButtonRequest * msg)
     {
@@ -529,6 +639,14 @@ namespace trezor {
 
     void device_trezor_base::init_device()
     {
+      reset_thp_session();
+      if (initialize_thp_session())
+      {
+        auto features_request = std::make_shared<messages::management::GetFeatures>();
+        m_features = client_exchange<messages::management::Features>(features_request);
+        m_device_session_id.clear();
+        return;
+      }
       auto msg = std::make_shared<messages::management::Initialize>();
       m_features = client_exchange<messages::management::Features>(msg);
     }

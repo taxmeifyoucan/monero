@@ -40,6 +40,7 @@
 #include <boost/algorithm/string/predicate.hpp>
 #include "common/apply_permutation.h"
 #include "transport.hpp"
+#include "thp/protocol.hpp"
 #include "messages/messages-common.pb.h"
 
 // https://github.com/Tencent/rapidjson/issues/1448
@@ -563,7 +564,7 @@ namespace trezor{
       throw std::invalid_argument("Local endpoint allowed only");
     }
 
-    m_proto = proto ? proto.get() : std::make_shared<ProtocolV1>();
+    m_proto = proto ? proto.get() : std::make_shared<thp::ProtocolAutoDetect>();
   }
 
   std::string UdpTransport::get_path() const {
@@ -606,6 +607,12 @@ namespace trezor{
     std::shared_ptr<UdpTransport> t = std::make_shared<UdpTransport>();
     bool t_works = false;
 
+    // Enumeration must not establish a THP channel: credentials and the
+    // pairing callback are configured only after a device has been selected.
+    // ProtocolV1 has a no-op session hook, so use it just for the raw PING.
+    auto protocol = t->m_proto;
+    const epee::scope_guard protocol_restorer([&t, &protocol]() { t->m_proto = protocol; });
+    t->m_proto = std::make_shared<ProtocolV1>();
     try{
       t->open();
       t_works = t->ping();
@@ -677,7 +684,7 @@ namespace trezor{
     }
   }
 
-  size_t UdpTransport::read_chunk(void * buff, size_t size){
+  size_t UdpTransport::read_chunk(void * buff, size_t size, unsigned int timeout_ms){
     require_socket();
     if (size < 64){
       throw std::invalid_argument("Buffer too small");
@@ -687,8 +694,12 @@ namespace trezor{
     while(true) {
       try {
         boost::system::error_code ec;
-        len = receive(buff, size, &ec, true);
+        len = receive(buff, size, &ec, true,
+                      timeout_ms ? boost::asio::steady_timer::duration(std::chrono::milliseconds(timeout_ms))
+                                 : boost::asio::steady_timer::duration(std::chrono::seconds(10)));
         if (ec == boost::asio::error::operation_aborted) {
+          if (timeout_ms)
+            throw exc::TimeoutException("Trezor read timed out");
           continue;
         } else if (ec) {
           throw exc::CommunicationException(std::string("Comm error: ") + ec.message());
@@ -883,7 +894,7 @@ namespace trezor{
       this->m_usb_device_desc.reset(desc);
     }
 
-    m_proto = proto ? proto.get() : std::make_shared<ProtocolV1>();
+    m_proto = proto ? proto.get() : std::make_shared<thp::ProtocolAutoDetect>();
 
 #ifdef WITH_TREZOR_DEBUGGING
     m_debug_mode = false;
@@ -1147,16 +1158,19 @@ namespace trezor{
     }
   };
 
-  size_t WebUsbTransport::read_chunk(void * buff, size_t size) {
+  size_t WebUsbTransport::read_chunk(void * buff, size_t size, unsigned int timeout_ms) {
     require_connected();
     unsigned char endpoint = get_endpoint();
     endpoint = (endpoint & ~LIBUSB_ENDPOINT_DIR_MASK) | LIBUSB_ENDPOINT_IN;
 
     int transferred = 0;
-    int r = libusb_interrupt_transfer(m_usb_device_handle, endpoint, (unsigned char*)buff, (int)size, &transferred, 0);
+    int r = libusb_interrupt_transfer(m_usb_device_handle, endpoint, (unsigned char*)buff, (int)size, &transferred, timeout_ms);
     if (r != 0){
       if (r == LIBUSB_ERROR_NO_DEVICE){
         throw exc::NotConnectedException("Trezor was disconnected");
+      }
+      if (r == LIBUSB_ERROR_TIMEOUT){
+        throw exc::TimeoutException("Trezor read timed out");
       }
       throw exc::CommunicationException(std::string("Unable to read from Trezor: ") + libusb_error_name(r));
     }

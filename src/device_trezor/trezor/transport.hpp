@@ -160,7 +160,9 @@ namespace trezor {
 
     virtual void write_chunk(const void * buff, size_t size) { };
     virtual size_t read_chunk(void * buff, size_t size) { return 0; };
+    virtual size_t read_chunk(void * buff, size_t size, unsigned int timeout_ms) { return read_chunk(buff, size); };
     virtual std::ostream& dump(std::ostream& o) const { return o << "Transport<>"; }
+    virtual std::shared_ptr<Protocol> protocol() const { return nullptr; }
   protected:
     long m_open_counter;
 
@@ -228,7 +230,9 @@ namespace trezor {
     void read(std::shared_ptr<google::protobuf::Message> & msg, messages::MessageType * msg_type=nullptr) override;
 
     void write_chunk(const void * buff, size_t size) override;
-    size_t read_chunk(void * buff, size_t size) override;
+    size_t read_chunk(void * buff, size_t size) override { return read_chunk(buff, size, 0); }
+    size_t read_chunk(void * buff, size_t size, unsigned int timeout_ms = 0) override;
+    std::shared_ptr<Protocol> protocol() const override { return m_proto; }
 
     std::ostream& dump(std::ostream& o) const override;
 
@@ -276,7 +280,9 @@ namespace trezor {
     void read(std::shared_ptr<google::protobuf::Message> & msg, messages::MessageType * msg_type=nullptr) override;
 
     void write_chunk(const void * buff, size_t size) override;
-    size_t read_chunk(void * buff, size_t size) override;
+    size_t read_chunk(void * buff, size_t size) override { return read_chunk(buff, size, 0); }
+    size_t read_chunk(void * buff, size_t size, unsigned int timeout_ms = 0) override;
+    std::shared_ptr<Protocol> protocol() const override { return m_proto; }
 
     std::ostream& dump(std::ostream& o) const override;
 

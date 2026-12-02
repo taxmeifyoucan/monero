@@ -23,6 +23,10 @@ do
 done
 cp "trezor-common/COPYING" protob/
 
+# THP messages are maintained in trezor-firmware rather than trezor-common.
+THP_REF="98deb5b04179079d8f2a6655410a124e5e95fbda"
+curl -fsSL "https://raw.githubusercontent.com/trezor/trezor-firmware/${THP_REF}/common/protob/messages-thp.proto" -o protob/messages-thp.proto
+
 cd protob
 echo "Checksums:"
 find . -type f -print0 | env LC_ALL=C sort -z | xargs -r0 sha256sum

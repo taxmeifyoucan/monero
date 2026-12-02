@@ -111,6 +111,10 @@ set(unit_tests_sources
   zmq_rpc.cpp
   i2p_sam.cpp)
 
+if(DEVICE_TREZOR_READY)
+  list(APPEND unit_tests_sources device_trezor_thp.cpp)
+endif()
+
 set(unit_tests_headers
   unit_tests_utils.h)
 
@@ -140,6 +144,9 @@ target_link_libraries(unit_tests
     ${CMAKE_THREAD_LIBS_INIT}
     ${EXTRA_LIBRARIES}
     PkgConfig::libzmq)
+if (DEVICE_TREZOR_READY)
+  target_link_libraries(unit_tests PRIVATE device_trezor)
+endif()
 if (EPEE_READLINE)
   target_link_libraries(unit_tests PRIVATE epee_readline)
 endif()

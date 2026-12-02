@@ -223,6 +223,7 @@ namespace trezor {
 
     void device_trezor::reset_session() {
       m_device_session_id.clear();
+      reset_thp_session();
     }
 
     bool device_trezor::seen_passphrase_entry_prompt() {

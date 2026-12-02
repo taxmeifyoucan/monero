@@ -121,6 +121,8 @@ namespace trezor {
       void call_ping_unsafe();
       void test_ping();
       virtual void device_state_initialize_unsafe();
+      bool initialize_thp_session();
+      void reset_thp_session();
       void ensure_derivation_path() noexcept;
 
       // Communication methods
